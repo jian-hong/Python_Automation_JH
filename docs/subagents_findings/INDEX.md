@@ -2,6 +2,7 @@
 
 | Date | File | Keywords |
 |------|------|----------|
+| 2026-12-02 | 2026-12-02_panel-ae-fae.md | path-b, panel, customise, vcc_plan, card-signed, instrument_map, CHA then CHB, expected vs measured, results-paths |
 | 2026-09-21 | 2026-09-21_scale-wave-sot-promote.md | path-b, DEMO DAY, scale-wave, signed loads, delta_icc_uA, G02 TTL, G86 VIL 0.20, CHA then CHB, SIM 24 |
 | 2026-09-21 | 2026-09-21_demo-day-confirm-scale-wave.md | path-b, DEMO DAY, CONFIRM-all, rs1g00, 17 CONFIRMED, excel_plots UNCONFIRMED, layout only, LIVE_MATRIX_17, no invent |
 | 2026-09-20 | 2026-09-20_soot-scale-wave-unconfirmed.md | SUPERSEDED, path-b, SOOT, JH DM unlock, Datasheet CONFIRM, VOID, rs1g00, UNCONFIRMED, 11 SIM, numbers HOLD |

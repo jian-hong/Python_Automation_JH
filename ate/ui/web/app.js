@@ -657,6 +657,7 @@ function applyTestDefaults(force) {
   if ($("param-advanced")) $("param-advanced").classList.toggle("hidden", !manual);
   if (!ids.length) {
     if ($("param-active-hint")) $("param-active-hint").textContent = "Select tests — standard defaults apply.";
+    applyStimulusHide();
     renderRunPlans();
     return;
   }
@@ -674,6 +675,7 @@ function applyTestDefaults(force) {
   }
   const chans = selectedChannels().join("+");
   if ($("param-advanced")) $("param-advanced").classList.toggle("hidden", !manual);
+  applyStimulusHide();
   if ($("param-active-hint")) {
     $("param-active-hint").textContent = manual
       ? `Manual — ${ids.join(", ")} · ${chans}`
@@ -930,7 +932,14 @@ async function loadLogicDcPanel() {
     }
     const gaps = data.gaps || [];
     if ($("logic-dc-gaps")) {
-      $("logic-dc-gaps").textContent = gaps.length ? `Gaps: ${gaps.join(" | ")}` : "Gaps: none listed";
+      if (!gaps.length) {
+        $("logic-dc-gaps").textContent = "Gaps: none listed";
+      } else if (gaps.length > 2) {
+        $("logic-dc-gaps").textContent =
+          `Gaps: ${gaps.length} (listed at the bottom of this recipe). UNSURE/HOLD stay fail-closed.`;
+      } else {
+        $("logic-dc-gaps").textContent = `Gaps: ${gaps.join(" | ")}`;
+      }
     }
     if ($("logic-dc-vcc-list")) {
       $("logic-dc-vcc-list").value = (data.vcc_list || []).join(", ");
@@ -944,10 +953,13 @@ async function loadLogicDcPanel() {
     if ($("logic-dc-isolation")) {
       $("logic-dc-isolation").value = prettyJson(data.isolation || {});
     }
-    if ($("logic-dc-hint")) $("logic-dc-hint").textContent = "";
   } catch (e) {
-    panel.classList.add("hidden");
-    if ($("logic-dc-hint")) $("logic-dc-hint").textContent = String((e && e.message) || e);
+    if (!(paramCatalog && paramCatalog.logic_dc && paramCatalog.logic_dc.part)) {
+      panel.classList.add("hidden");
+    }
+    if ($("logic-dc-hint")) {
+      $("logic-dc-hint").textContent = "Logic DC recipe could not refresh: " + String((e && e.message) || e);
+    }
   }
 }
 
@@ -1282,8 +1294,7 @@ function collectVccGridFromUi() {
       if (plusLo != null || plusHi != null) item.VT_plus = [plusLo, plusHi];
       if (minusLo != null || minusHi != null) item.VT_minus = [minusLo, minusHi];
     } else {
-      item.VIH_min_V = numOrNull(chip.querySelector(".vcc-fixed-vih") && chip.querySelector(".vcc-fixed-vih").value);
-      item.VIL_max_V = numOrNull(chip.querySelector(".vcc-fixed-vil") && chip.querySelector(".vcc-fixed-vil").value);
+      keepCardFormulas(chip, item);
     }
     fixed.push(item);
   });
@@ -1310,8 +1321,8 @@ function collectVccGridFromUi() {
         numOrNull(row.querySelector(".vcc-range-vtminus-hi") && row.querySelector(".vcc-range-vtminus-hi").value),
       ];
     } else {
-      item.VIH_min_V = numOrNull(row.querySelector(".vcc-range-vih") && row.querySelector(".vcc-range-vih").value);
-      item.VIL_max_V = numOrNull(row.querySelector(".vcc-range-vil") && row.querySelector(".vcc-range-vil").value);
+      keepCardFormulas(row, item);
+      // card-signed VIH_min / VIL_max formulas stay when overlay volts are blank
     }
     const label = String((row.querySelector(".vcc-range-label") && row.querySelector(".vcc-range-label").value) || "").trim();
     if (label) item.label = label;
@@ -1351,6 +1362,56 @@ function pairVal(arr, idx) {
   return arr[idx];
 }
 
+function formulaAttr(el, key) {
+  if (!el) return "";
+  return String(el.getAttribute(key) || "").trim();
+}
+
+function keepCardFormulas(el, item) {
+  const vihEl = el.querySelector(".vcc-fixed-vih, .vcc-range-vih");
+  const vilEl = el.querySelector(".vcc-fixed-vil, .vcc-range-vil");
+  const vihN = numOrNull(vihEl && vihEl.value);
+  const vilN = numOrNull(vilEl && vilEl.value);
+  const vihF = formulaAttr(el, "data-vih-formula");
+  const vilF = formulaAttr(el, "data-vil-formula");
+  if (vihN != null) item.VIH_min_V = vihN;
+  else if (vihF) item.VIH_min = vihF;
+  if (vilN != null) item.VIL_max_V = vilN;
+  else if (vilF) item.VIL_max = vilF;
+}
+
+function sourceBadge(status) {
+  const s = String(status || "UNCONFIRMED").trim();
+  const up = s.toUpperCase().replace(/_/g, "-");
+  let cls = "source-hold";
+  let lab = s || "UNCONFIRMED";
+  if (up === "CONFIRMED" || up === "CARD-SIGNED" || up.indexOf("DATASHEET") >= 0) {
+    cls = "source-signed";
+    lab = "card-signed";
+  } else if (up === "N_A" || up === "N-A" || up === "OFF") {
+    cls = "source-na";
+    lab = up === "OFF" ? "OFF" : "N_A";
+  } else if (up === "ABSENT") {
+    cls = "source-na";
+    lab = "ABSENT";
+  } else if (up === "UNSURE" || up === "HOLD" || up === "UNCONFIRMED") {
+    cls = "source-hold";
+    lab = up;
+  }
+  return `<span class="source-tag ${cls}">${escapeAttr(lab)}</span>`;
+}
+
+function bandLimitHint(band, schmitt) {
+  if (schmitt) return "";
+  const vihF = band && (band.VIH_min || band.vih_min);
+  const vilF = band && (band.VIL_max || band.vil_max);
+  const bits = [];
+  if (vihF && typeof vihF === "string" && vihF.indexOf("*") >= 0) bits.push("VIH " + vihF);
+  if (vilF && typeof vilF === "string" && vilF.indexOf("*") >= 0) bits.push("VIL " + vilF);
+  if (!bits.length) return "";
+  return `<span class="source-tag source-signed">card-signed ${escapeAttr(bits.join(" / "))}</span>`;
+}
+
 function fixedChipHtml(pt, schmitt) {
   const v = pt && pt.vcc != null ? pt.vcc : "";
   const mode = (pt && pt.pass_mode) || (schmitt ? "range" : "min-only");
@@ -1368,12 +1429,16 @@ function fixedChipHtml(pt, schmitt) {
     <button type="button" class="btn ghost vcc-remove-fixed">remove</button>
   </div>`;
   }
+  const vihF = pt && typeof pt.VIH_min === "string" ? pt.VIH_min : "";
+  const vilF = pt && typeof pt.VIL_max === "string" ? pt.VIL_max : "";
   const vih = pt && pt.VIH_min_V != null && pt.VIH_min_V !== "" ? pt.VIH_min_V : "";
   const vil = pt && pt.VIL_max_V != null && pt.VIL_max_V !== "" ? pt.VIL_max_V : "";
-  return `<div class="vcc-chip">
+  const attrs = `${vihF ? ` data-vih-formula="${escapeAttr(vihF)}"` : ""}${vilF ? ` data-vil-formula="${escapeAttr(vilF)}"` : ""}`;
+  return `<div class="vcc-chip"${attrs}>
     <label>VCC <input class="vcc-fixed-vcc" type="number" step="0.01" value="${v}" /></label>
-    <label>VIH min <input class="vcc-fixed-vih" type="number" step="0.01" value="${vih}" /></label>
-    <label>VIL max <input class="vcc-fixed-vil" type="number" step="0.01" value="${vil}" /></label>
+    <label>VIH min (V overlay)<input class="vcc-fixed-vih" type="number" step="0.01" value="${vih}" placeholder="card" /></label>
+    <label>VIL max (V overlay)<input class="vcc-fixed-vil" type="number" step="0.01" value="${vil}" placeholder="card" /></label>
+    ${bandLimitHint(pt, false)}
     ${modeHtml}
     <button type="button" class="btn ghost vcc-remove-fixed">remove</button>
   </div>`;
@@ -1401,14 +1466,18 @@ function rangeRowHtml(band, schmitt) {
     <button type="button" class="btn ghost vcc-remove-range">remove</button>
   </div>`;
   }
+  const vihF = typeof b.VIH_min === "string" ? b.VIH_min : "";
+  const vilF = typeof b.VIL_max === "string" ? b.VIL_max : "";
   const vih = b.VIH_min_V != null && b.VIH_min_V !== "" ? b.VIH_min_V : "";
   const vil = b.VIL_max_V != null && b.VIL_max_V !== "" ? b.VIL_max_V : "";
-  return `<div class="vcc-range-row">
-    <label>start <input class="vcc-range-start" type="number" step="0.01" value="${b.start != null ? b.start : ""}" /></label>
-    <label>stop <input class="vcc-range-stop" type="number" step="0.01" value="${b.stop != null ? b.stop : ""}" /></label>
-    <label>step <input class="vcc-range-step" type="number" step="0.01" value="${step}" /></label>
-    <label>VIH min <input class="vcc-range-vih" type="number" step="0.01" value="${vih}" /></label>
-    <label>VIL max <input class="vcc-range-vil" type="number" step="0.01" value="${vil}" /></label>
+  const attrs = `${vihF ? ` data-vih-formula="${escapeAttr(vihF)}"` : ""}${vilF ? ` data-vil-formula="${escapeAttr(vilF)}"` : ""}`;
+  return `<div class="vcc-range-row"${attrs}>
+    <label>start (V)<input class="vcc-range-start" type="number" step="0.01" value="${b.start != null ? b.start : ""}" /></label>
+    <label>stop (V)<input class="vcc-range-stop" type="number" step="0.01" value="${b.stop != null ? b.stop : ""}" /></label>
+    <label>step (default 0.1 V)<input class="vcc-range-step" type="number" step="0.01" value="${step}" /></label>
+    <label>VIH min (V overlay)<input class="vcc-range-vih" type="number" step="0.01" value="${vih}" placeholder="card" /></label>
+    <label>VIL max (V overlay)<input class="vcc-range-vil" type="number" step="0.01" value="${vil}" placeholder="card" /></label>
+    ${bandLimitHint(b, false)}
     ${modeHtml}
     <label>label <input class="vcc-range-label" type="text" value="${lab}" /></label>
     <button type="button" class="btn ghost vcc-remove-range">remove</button>
@@ -1433,10 +1502,47 @@ function pinWiringHtml(dc) {
       ? "wire_map present (CONFIRMED pins + pin_drive only)"
       : "wire_map empty -- labels from pins + pin_drive; do not invent nets");
   }
+  const map = dc.instrument_map || [];
+  let mapHtml = "";
+  if (!map.length) {
+    mapHtml = "<p class=\"hint\">No instrument map yet -- pins + pin_drive only. Do not invent nets. MSO channel stays UNSURE until wire_map.</p>";
+  } else {
+    mapHtml = "<table class=\"logic-dc-table\" id=\"logic-dc-instrument-map\"><thead><tr>" +
+      "<th>Instrument</th><th>Channel</th><th>Pin</th><th>Pkg</th><th>Role</th><th>Source</th><th>Note</th>" +
+      "</tr></thead><tbody>" +
+      map.map((r) => `<tr>
+        <td>${escapeAttr(r.instrument || "")}</td>
+        <td>${escapeAttr(r.channel || "")}</td>
+        <td>${escapeAttr(r.pin || "")}</td>
+        <td>${escapeAttr(r.number != null ? r.number : "?")}</td>
+        <td>${escapeAttr(r.role || "")}</td>
+        <td>${sourceBadge(r.source)}</td>
+        <td>${escapeAttr(r.note || "")}</td>
+      </tr>`).join("") +
+      "</tbody></table>";
+  }
+  const dual = !!(dc && dc.dual_channel_continue);
+  const dualHtml = dual
+    ? ("<ol class=\"logic-dc-steps\" id=\"logic-dc-cha-chb\">" +
+      "<li>Wire Channel A (CHA). Human Continue after pin/wiring verify.</li>" +
+      "<li>Run CHA tests on this START.</li>" +
+      "<li>Recable Channel B (CHB) -- do not skip rewire (RS2G08 / 2Gxx CHA then CHB).</li>" +
+      "<li>Continue CHB. Unused channel hold VCC or GND as recipe says.</li></ol>")
+    : "<p class=\"hint\" id=\"logic-dc-cha-chb\">1Gxx CHA only. Dual Continue is off unless recipe.dual_channel_continue.</p>";
+  const settle = dc.settle_steps || [];
+  const settleHtml = settle.length
+    ? `<ol class="logic-dc-steps" id="logic-dc-settle-steps">${settle.map((s) => `<li>${escapeAttr(s)}</li>`).join("")}</ol>`
+    : `<ol class="logic-dc-steps" id="logic-dc-settle-steps"><li>PSU VCC on, wait settle_s, then measure. No remote control.</li></ol>`;
   return (
     "<h3 class=\"subhead\">Pin / wiring map</h3>" +
-    "<p class=\"hint\">From product_model pins + pin_drive. Human Continue after verify. Never invent nets. Missing pin numbers stay ? (HOLD).</p>" +
-    `<ul class="hint" id="logic-dc-wire-labels">${items.map((x) => `<li>${escapeAttr(x)}</li>`).join("")}</ul>`
+    "<p class=\"hint\">Instrument channel to pin for this part (PSU CHx, MSO CHx, DMM, AWG). From product_model pins + pin_drive / wire_map. Human Continue after verify. Never invent nets. Missing pin numbers stay ? (HOLD). MSO channel UNSURE unless wire_map names it.</p>" +
+    mapHtml +
+    `<ul class="hint" id="logic-dc-wire-labels">${items.map((x) => `<li>${escapeAttr(x)}</li>`).join("")}</ul>` +
+    "<h3 class=\"subhead\">2Gxx CHA then CHB Continue</h3>" +
+    dualHtml +
+    "<h3 class=\"subhead\">Settle / wait steps</h3>" +
+    "<p class=\"hint\">Show wait on every PSU change. Null stable_eps_A is NON_TIGHT -- do not invent a uA epsilon.</p>" +
+    settleHtml
   );
 }
 
@@ -1484,11 +1590,12 @@ function logicDcFlowNodes(dc) {
   return pins.map((p, i) => {
     const d = drive[p.name] || {};
     const num = p.number != null ? p.number : "?";
+    const src = d.src ? `${String(d.src).toUpperCase()} CH${d.ch != null ? d.ch : "?"}` : (p.role || "");
     return {
       id: "pin-" + String(p.name || i),
-      label: `${p.name || "?"} pin ${num}`,
+      label: `${p.name || "?"} ${num} ${src}`,
       role: p.role || "pin",
-      x: 56 + (i % 4) * 120,
+      x: 70 + (i % 4) * 130,
       y: 36 + Math.floor(i / 4) * 64,
       src: d.src || "",
       ch: d.ch,
@@ -1498,12 +1605,12 @@ function logicDcFlowNodes(dc) {
 
 function logicDcFlowHtml(dc) {
   const nodes = logicDcFlowNodes(dc);
-  const w = 520;
+  const w = 560;
   const h = Math.max(120, 48 + Math.ceil(Math.max(nodes.length, 1) / 4) * 64);
   const shapes = nodes.map((n) => {
     const lab = escapeAttr(n.label);
     return `<g class="logic-dc-flow-node" data-id="${escapeAttr(n.id)}" transform="translate(${n.x},${n.y})">
-      <rect class="logic-dc-flow-chip" x="-48" y="-16" width="96" height="32" rx="6" />
+      <rect class="logic-dc-flow-chip" x="-60" y="-16" width="120" height="32" rx="6" />
       <text text-anchor="middle" dy="4">${lab}</text>
     </g>`;
   }).join("");
@@ -1568,13 +1675,13 @@ function renderCustomiseParameters(dc) {
   const oeTxt = oe ? `${oe.pin} active ${oe.active}` : "none";
   const nIn = ((dc && dc.logic_inputs) || []).length;
   const corners = dc && dc.is_sequential ? 0 : (dc.icc_corners || (nIn ? (1 << nIn) : 0));
+  const gridSrc = sourceBadge(grid.status || "UNCONFIRMED");
   return (
     "<h3 class=\"subhead\">Customise Parameters</h3>" +
-    "<p class=\"hint\">vcc_plan editor: FIXED POINTS chips + RANGE SWEEPS + per-band limits + pass_mode (range / min-only / max-only). Same limits for every stepped VCC in a band. Preview merged vcc_list before START. Save Version overlay writes <code>_manifest/test_params.yaml</code> (test_params + vcc_plan). Card-CONFIRMED vcc_grid unlocks threshold numbers; overlay must not stamp UNCONFIRMED over CONFIRMED. Glyph gaps stay fail-closed. No xyflow. No invent.</p>" +
+    "<p class=\"hint\">vcc_plan editor for this part: add or remove FIXED POINTS chips (one VCC + per-point VIH/VIL or VT limits) and RANGE SWEEPS (start / stop / step, default 0.1 V). Same limits for every stepped VCC in a band. Preview merged vcc_list before START. Per-test pass_mode is range / min-only / max-only. Card-signed formulas (example 0.65*VCC) stay unless you type a number overlay -- Save Version overlay must not stamp UNCONFIRMED over CONFIRMED. UNSURE/HOLD stay fail-closed. No xyflow. No invent.</p>" +
+    `<p class="hint">vcc_plan / vcc_grid status ${gridSrc}. Overlay writes <code>_manifest/test_params.yaml</code> only.</p>` +
     `<p class="hint" id="logic-dc-family-scale">${familyScaleHint(dc || {})}</p>` +
     `<p class="hint">logic_inputs ${(dc.logic_inputs || []).join(",") || "--"} · OE ${oeTxt} · ICC corners ${corners}${dc && dc.is_sequential ? " (sequential -- 2^n disabled)" : " (2^n)"}</p>` +
-    pinWiringHtml(dc || {}) +
-    logicDcFlowHtml(dc || {}) +
     `<label class="check"><input type="checkbox" id="logic-dc-dual-continue" ${dualChk} /> 2Gxx dual-channel Continue (CHA then CHB). Off on 1Gxx. RS2G08/RS2G32 CONFIRMED CHA then CHB. Do not skip rewire prompt (OpAmp-style switch). Extra rs2g yaml without Datasheet card forbidden.</label>` +
     `<div class="logic-dc-stim">
       <label class="check"><input type="radio" name="logic-dc-stimulus" value="PSU_MSO" ${stimPsu} /> PSU_MSO</label>
@@ -1582,7 +1689,7 @@ function renderCustomiseParameters(dc) {
     </div>` +
     "<p class=\"hint\" id=\"logic-dc-awg-note\">AWG: Freq/Amp stay on Advanced bench. PSU_MSO hides Freq/Amp (omit -- do not invent Hz/V).</p>" +
     `<label>n (sample_size)<input id="logic-dc-n" type="number" min="1" step="1" value="${n}" /></label>` +
-    `<div id="logic-dc-grid-pass-mode"><p class="hint">vcc_plan pass_mode ${schmitt ? "(Schmitt VT range)" : "(VIH min_only / VIL max_only)"}: ${gridModes}</p></div>` +
+    `<div id="logic-dc-grid-pass-mode" class="logic-dc-pm-row"><span class="hint">vcc_plan pass_mode ${schmitt ? "(Schmitt VT range)" : "(VIH min_only / VIL max_only)"}</span> ${gridModes}</div>` +
     (grid.kind ? `<input type="hidden" id="logic-dc-grid-kind" value="${grid.kind}" />` : "") +
     "<h3 class=\"subhead\">FIXED POINTS</h3>" +
     `<div id="logic-dc-fixed-points">${chips}</div>` +
@@ -1646,7 +1753,7 @@ function renderLogicDc() {
   const hint = $("logic-dc-hint");
   if (!panel || !body) return;
   const dc = paramCatalog.logic_dc;
-  const show = activeFamily === "logic" && dc && (dc.logic_inputs || []).length;
+  const show = activeFamily === "logic" && dc && (dc.part || (dc.logic_inputs || []).length);
   panel.classList.toggle("hidden", !show);
   if (!show) {
     body.innerHTML = "";
@@ -1658,9 +1765,14 @@ function renderLogicDc() {
   const oeTxt = oe ? `${oe.pin} active ${oe.active}` : "none";
   const seq = !!dc.is_sequential;
   const od = !!dc.is_open_drain;
+  const banner = dc.is_parked
+    ? "<p class=\"hint source-tag source-na\">PARKED -- not LIVE, not SIM. Do not tick Path B DC.</p>"
+    : (dc.is_hold
+      ? "<p class=\"hint source-tag source-hold\">HOLD process-only -- not SIM 24. OE/IOZ/VOH unsigned stay fail-closed. Do not invent IOZ.</p>"
+      : "");
   if (meta) {
     meta.textContent =
-      `${dc.part || ""} · inputs ${inputs.join(",")} · OE ${oeTxt}` +
+      `${dc.part || ""} · status ${dc.status || "UNCONFIRMED"} · inputs ${inputs.join(",") || "--"} · OE ${oeTxt}` +
       ` · schmitt ${dc.schmitt ? "yes" : "no"}` +
       (od ? " · open-drain (VOH N/A skip)" : "") +
       (seq ? " · sequential (gate 2^n disabled)" : ` · ICC ${dc.icc_corners || 0} corners (2^n)`) +
@@ -1695,8 +1807,9 @@ function renderLogicDc() {
       "</tbody></table>";
   }
   const iso = dc.isolation || {};
-  let isoHtml = "<h3 class=\"subhead\">Isolation (run = first track, else invert; skip PROPOSED)</h3>";
-  isoHtml += "<table class=\"logic-dc-table\"><thead><tr><th>Sweep</th><th>Hold</th><th>Y</th><th>Status</th><th>Used</th></tr></thead><tbody>";
+  let isoHtml = "<h3 class=\"subhead\">Isolation (which corner isolates which pin for VIH/VIL)</h3>";
+  isoHtml += "<p class=\"hint\">Run = first track, else invert; skip PROPOSED / HOLD CONFIRM. Hold pins are the unused-tie 2^n corner for that sweep.</p>";
+  isoHtml += "<table class=\"logic-dc-table\"><thead><tr><th>Isolates</th><th>Sweep</th><th>Hold (2^n corner)</th><th>Y</th><th>For</th><th>Status</th><th>Used</th></tr></thead><tbody>";
   inputs.forEach((pin) => {
     const block = iso[pin] || {};
     const run = block.run || [];
@@ -1708,7 +1821,7 @@ function renderLogicDc() {
     };
     const runSet = new Set(run.map(runKey));
     if (!all.length) {
-      isoHtml += `<tr><td>${pin}</td><td colspan="4">UNSURE -- no derivable combo</td></tr>`;
+      isoHtml += `<tr><td>${pin}</td><td colspan="6">UNSURE -- no derivable combo</td></tr>`;
       return;
     }
     all.forEach((p) => {
@@ -1716,10 +1829,34 @@ function renderLogicDc() {
       const holdTxt = Object.keys(hold).map((k) => `${k}=${hold[k]}`).join(" ") || "--";
       const st = p.status || p.source || "";
       const used = runSet.has(runKey(p)) ? "run" : "";
-      isoHtml += `<tr><td>${p.sweep || pin}</td><td>${holdTxt}</td><td>${p.y_expect || ""}</td><td>${st}</td><td>${used}</td></tr>`;
+      const forTest = dc.schmitt ? "VT+/VT-" : "VIH/VIL";
+      isoHtml += `<tr><td>${pin}</td><td>${p.sweep || pin}</td><td>${holdTxt}</td><td>${p.y_expect || ""}</td><td>${forTest}</td><td>${st}</td><td>${used}</td></tr>`;
     });
   });
   isoHtml += "</tbody></table>";
+  const vg = dc.vector_guide || {};
+  let vecHtml = "<h3 class=\"subhead\">VOH / VOL / IOZ vectors</h3>";
+  if (seq) {
+    vecHtml += "<p class=\"hint\">Sequential -- not combinational 2^n. Do not tick Path B VOH/VOL/IOZ as gate corners.</p>";
+  } else {
+    const vohTxt = vg.voh_n_a
+      ? "VOH N_A forever (open-drain skip)"
+      : (vg.voh_vector
+        ? `${vg.voh_all_high ? "all-high" : "Y=H"}: ${vg.voh_vector}`
+        : "UNSURE -- no Y=H row in truth_table");
+    const volTxt = vg.vol_vector
+      ? `${vg.vol_all_low ? "all-low" : "Y=L"}: ${vg.vol_vector}`
+      : "UNSURE -- no Y=L row in truth_table";
+    const ioz = vg.ioz || {};
+    const iozTxt = ioz.enabled
+      ? `OE state for IOZ: ${ioz.state || (ioz.oe + "=" + ioz.inactive)} (IOZ when OE inactive only)`
+      : "IOZ OFF (no OE)";
+    vecHtml += `<ul class="hint" id="logic-dc-vectors">
+      <li>VOH ${escapeAttr(vohTxt)}</li>
+      <li>VOL ${escapeAttr(volTxt)}</li>
+      <li>${escapeAttr(iozTxt)}</li>
+    </ul>`;
+  }
   const cornerRows = dc.icc_corner_rows || [];
   const cornerPins = dc.icc_pins || inputs;
   let cornerHtml = seq
@@ -1741,23 +1878,34 @@ function renderLogicDc() {
   }
   const specs = dc.specs || [];
   let specHtml = "<h3 class=\"subhead\">Limits + pass_mode</h3>";
-  specHtml += "<table class=\"logic-dc-table\"><thead><tr><th>Id</th><th>Mode</th><th>Min</th><th>Max</th><th>Test</th></tr></thead><tbody>";
+  specHtml += "<p class=\"hint\">Per-test pass_mode (range / min-only / max-only) is editable. Card-signed numbers stay; UNSURE/HOLD stay fail-closed. Overlay saves mode, not invented min/max.</p>";
+  specHtml += "<table class=\"logic-dc-table\"><thead><tr><th>Id</th><th>Mode</th><th>Min</th><th>Max</th><th>Source</th><th>Test</th></tr></thead><tbody>";
   specs.forEach((s) => {
     const sid = s.id || "";
     if (od && /^voh/i.test(sid)) {
-      specHtml += `<tr><td>${sid}</td><td>N/A</td><td>unspec</td><td>unspec</td><td>open-drain skip</td></tr>`;
+      specHtml += `<tr><td>${sid}</td><td>N/A</td><td>unspec</td><td>unspec</td><td>${sourceBadge("N_A")}</td><td>open-drain skip</td></tr>`;
       return;
     }
     const unspec = s.min == null && s.max == null ? " unspec" : "";
     let note = s.test || "";
     if (dc.has_oe && /^ioz/i.test(sid)) note += " (IOZ when OE inactive only)";
     specHtml += `<tr><td>${sid}</td><td>${passModeSelect(sid, s.pass_mode)}</td>` +
-      `<td>${s.min != null ? s.min : "unspec"}</td><td>${s.max != null ? s.max : "unspec"}</td><td>${note}${unspec}</td></tr>`;
+      `<td>${s.min != null ? s.min : "unspec"}</td><td>${s.max != null ? s.max : "unspec"}</td>` +
+      `<td>${sourceBadge(s.source || "UNCONFIRMED")}</td><td>${note}${unspec}</td></tr>`;
   });
   specHtml += "</tbody></table>";
+  const limSrc = dc.limit_sources || [];
+  if (limSrc.length) {
+    specHtml += "<p class=\"hint\">Card dc_limits status (not invented):</p><ul class=\"hint\">";
+    limSrc.forEach((r) => {
+      specHtml += `<li>${escapeAttr(r.label || r.id)} ${sourceBadge(r.source || r.status)} ${escapeAttr(r.note || "")}</li>`;
+    });
+    specHtml += "</ul>";
+  }
   const gaps = (dc.gaps || []).map((g) => `<li>${g}</li>`).join("");
   const gapHtml = gaps ? `<h3 class="subhead">Gaps</h3><ul class="hint">${gaps}</ul>` : "";
-  body.innerHTML = enHtml + customiseHtml + recipeHtml + cardHtml + ttHtml + isoHtml + cornerHtml + specHtml + gapHtml;
+  const pinHtml = pinWiringHtml(dc) + logicDcFlowHtml(dc);
+  body.innerHTML = banner + enHtml + customiseHtml + pinHtml + recipeHtml + ttHtml + isoHtml + vecHtml + cornerHtml + specHtml + cardHtml + gapHtml;
   if (hint && !hint.textContent) {
     hint.textContent = "Save Version overlay writes _manifest/test_params.yaml (vcc_plan + vcc_grid + merged vcc_list + pass_mode + n + stable_eps_A). Save product_model writes card_fields.schema.yaml keys. Ctrl+F5 after worker restart if RPC is new.";
   }
@@ -2587,6 +2735,7 @@ function renderDbHints(ctx) {
   $("db-excel-hint").textContent = `Lab report: ${ctx.lab_report}`;
   $("results-db-hint").textContent =
     `Lab report: ${ctx.lab_report} · sessions: ${ctx.sessions}`;
+  paintResultPaths(ctx);
   if ($("central-db-hint") && ctx.test_database_root) {
     $("central-db-hint").textContent =
       `Central DB (${ctx.cloud_kind || "local"}): ${ctx.test_database_root}`;
@@ -3296,6 +3445,7 @@ async function saveTestParamsOverlay() {
   }
   if (logicOpen && $("logic-dc-fixed-points")) {
     const grid = collectVccGridFromUi();
+    // keep card-signed VIH_min / VIL_max formulas (do not stamp empty VIH_min_V)
     blob.vcc_grid = grid;
     blob.vcc_plan = grid;
     blob.vcc_list = mergeVccGridJs(grid);
@@ -3978,6 +4128,61 @@ function fmtSpec(v) {
   return String(v);
 }
 
+function expectedText(m) {
+  const mode = String((m && m.pass_mode) || "").toLowerCase().replace(/_/g, "-");
+  const mn = m && m.min;
+  const mx = m && m.max;
+  if (mode === "unspec") return "unspec (not a PASS)";
+  if (mode === "min-only" || mode === "min") {
+    return mn == null ? "unspec min-only" : `>= ${mn}`;
+  }
+  if (mode === "max-only" || mode === "max") {
+    return mx == null ? "unspec max-only" : `<= ${mx}`;
+  }
+  if (mode === "fail-open") {
+    if (mn == null && mx == null) return "fail-open (missing limits FAIL)";
+  }
+  if (mn != null && mx != null) return `${mn} .. ${mx}`;
+  if (mn != null) return `>= ${mn}`;
+  if (mx != null) return `<= ${mx}`;
+  return "unspec";
+}
+
+function resultPathItems(ident) {
+  const id = ident || {};
+  const root = String(id.root || "");
+  const sessions = String(id.sessions || (root ? `${root}/sessions` : ""));
+  const excel = String(id.lab_report || "");
+  const dc = (paramCatalog && paramCatalog.logic_dc) || {};
+  const resolved = dc.resolved_paths || dc.data_paths || {};
+  const items = [
+    { label: "Version Excel (golden_auto)", path: excel || resolved.excel || "" },
+    { label: "workbook/", path: root ? `${root}/workbook/` : (resolved.excel || "") },
+    { label: "sessions/report.json", path: sessions ? `${sessions}/report.json` : (resolved.report || "") },
+    { label: "sessions/csv/", path: sessions ? `${sessions}/csv/` : (resolved.csv || "") },
+    { label: "STS datalog PDF", path: sessions ? `${sessions}/datalog.pdf` : "" },
+    { label: "STS report.pdf", path: root ? `${root}/report.pdf` : (resolved.report_pdf || "") },
+  ];
+  return items.filter((x) => x.path);
+}
+
+function paintResultPaths(ident) {
+  const box = $("results-paths");
+  if (!box) return;
+  const items = resultPathItems(ident || (dbContext || {}));
+  if (!items.length) {
+    box.innerHTML = "<p class=\"hint\">Apply a campaign to see Version Excel / CSV / report.json / STS PDF under #Test_Database.</p>";
+    return;
+  }
+  box.innerHTML =
+    "<p class=\"hint\">Files for this Version (golden_auto Excel, CSV, sessions/report.json, STS PDF). Paths are under #Test_Database -- copy them; the browser may block file:// open.</p>" +
+    "<ul class=\"results-path-list\">" +
+    items.map((it) =>
+      `<li><span class="path-label">${escapeAttr(it.label)}</span> <code class="path-code">${escapeAttr(it.path)}</code></li>`
+    ).join("") +
+    "</ul>";
+}
+
 async function paintSessionReport() {
   const tb = $("results-table") && $("results-table").querySelector("tbody");
   if (!tb) return null;
@@ -3992,16 +4197,33 @@ async function paintSessionReport() {
     for (const m of meas) {
       n += 1;
       const res = String((m && m.result) || (s.success ? "pass" : "fail"));
-      tb.innerHTML += `<tr><td>${s.dut ?? ""}</td><td>${s.test_id || ""}</td><td>${(m && m.id) || ""}</td><td>${fmtSpec(m && m.pass_mode)}</td><td>${fmtSpec(m && m.min)}</td><td>${fmtSpec(m && m.max)}</td><td>${fmtSpec(m && m.typ)}</td><td>${fmtSpec(m && m.value)}</td><td>${res}</td><td>${s.summary || s.error || ""}</td></tr>`;
+      const resLow = res.toLowerCase();
+      const resCls = resLow.indexOf("pass") >= 0 ? "result-pass" : (resLow.indexOf("fail") >= 0 ? "result-fail" : "result-unspec");
+      const expected = expectedText(m);
+      tb.innerHTML += `<tr>
+        <td>${s.dut ?? ""}</td>
+        <td>${s.test_id || ""}</td>
+        <td>${(m && m.id) || ""}</td>
+        <td>${fmtSpec(m && m.pass_mode)}</td>
+        <td>${escapeAttr(expected)}</td>
+        <td>${fmtSpec(m && m.min)}</td>
+        <td>${fmtSpec(m && m.max)}</td>
+        <td>${fmtSpec(m && m.typ)}</td>
+        <td>${fmtSpec(m && m.value)}</td>
+        <td class="${resCls}">${escapeAttr(res)}</td>
+        <td>${s.summary || s.error || ""}</td>
+      </tr>`;
     }
   }
   if (!n) {
-    tb.innerHTML = `<tr><td colspan="10">No session measurements yet -- START or DEMO</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="11">No session measurements yet -- START or DEMO. Expected vs measured appears per row after a run.</td></tr>`;
   }
-  if ($("results-db-hint") && doc.identity) {
+  const ident = (doc && doc.identity) || dbContext || {};
+  paintResultPaths(ident);
+  if ($("results-db-hint") && ident) {
     const fail = (doc.header && doc.header.fail) || 0;
     $("results-db-hint").textContent =
-      `Lab report: ${(doc.identity && doc.identity.lab_report) || ""} · pass ${(doc.header && doc.header.pass) || 0} / fail ${fail}`;
+      `Lab report: ${ident.lab_report || ""} · sessions: ${ident.sessions || ""} · pass ${(doc.header && doc.header.pass) || 0} / fail ${fail}`;
   }
   return doc;
 }

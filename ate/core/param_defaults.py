@@ -510,8 +510,13 @@ def _logic_dc_for_catalog(part_key: str) -> dict[str, Any] | None:
         return None
     ui = model_to_ui(model)
     from ate.core.specs import load_part_specs
+    from ate.tests.logic.product_model import spec_limit_source
 
-    ui["specs"] = load_part_specs(part_key, overlay=overlay)
+    specs = load_part_specs(part_key, overlay=overlay)
+    for spec in specs:
+        if isinstance(spec, dict) and not spec.get("source"):
+            spec["source"] = spec_limit_source(model, spec)
+    ui["specs"] = specs
     try:
         from ate.fixture.modes import enabled_tests_for_part
 

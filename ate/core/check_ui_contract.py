@@ -91,6 +91,10 @@ def main() -> int:
         errors.append("STANDARD FORMAT checklist (#add-test-format) missing")
     if 'id="btn-save-pass-mode"' not in html:
         errors.append("Test program Save pass_mode overlay missing")
+    if 'id="results-paths"' not in html:
+        errors.append("Results Version-path panel (#results-paths) missing")
+    if "Expected" not in html:
+        errors.append("Results table must include Expected column")
     tp_at = html.find("<h2>Test program</h2>")
     fmt_at = html.find('id="add-test-format"')
     if tp_at < 0 or fmt_at < 0 or not (tp_at < fmt_at < tp_at + 4000):
@@ -119,6 +123,14 @@ def main() -> int:
             errors.append("Test program / Logic DC must share saveTestParamsOverlay")
         if "wirePassModeSync" not in js:
             errors.append("pass_mode selects must sync Test program and Logic DC")
+        if "instrument_map" not in js or "logic-dc-instrument-map" not in js:
+            errors.append("Logic DC pin panel must render instrument_map")
+        if "logic-dc-settle-steps" not in js:
+            errors.append("Logic DC pin panel must render settle/wait steps")
+        if "card-signed" not in js:
+            errors.append("Customise Parameters must label card-signed vs UNSURE limits")
+        if "data-vih-formula" not in js:
+            errors.append("vcc_plan chips must keep card-signed VIH formula on save")
         if "!(inventoryRows || []).length" not in js:
             errors.append("family rail click must retry loadInventory when tracking rows are empty")
         combo = re.search(

@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=20260921logicdc13" />
+  <link rel="stylesheet" href="styles.css?v=20261202panel01" />
 </head>
 <body>
   <div class="bg"></div>
@@ -280,7 +280,7 @@
 
           <div class="glass panel wide hidden" id="panel-logic-dc">
             <h2>Logic DC recipe</h2>
-            <p class="hint">Path B of STANDARD FORMAT (checklist is under Test program). Same TestSpec ids; SKU differs by truth table + pin roles + limits. UNCONFIRMED / PROVISIONAL is not Datasheet-signed and not greenable. Isolation is unused ties from the table (Y tracks the swept pin). PROPOSED / HOLD CONFIRM rows stay visible and are skipped at run.</p>
+            <p class="hint">Path B of STANDARD FORMAT (checklist is under Test program). Same TestSpec ids; SKU differs by truth table + pin roles + limits. UNCONFIRMED / PROVISIONAL is not Datasheet-signed and not greenable. Isolation is unused ties from the table (Y tracks the swept pin). PROPOSED / HOLD CONFIRM rows stay visible and are skipped at run. Customise Parameters is the vcc_plan editor (chips + range sweeps + pass_mode). Pin/wiring shows PSU/MSO/DMM/AWG for this part. No remote instrument control.</p>
             <p class="hint" id="logic-dc-status">Apply a Logic campaign with product_model to edit.</p>
             <p class="hint" id="logic-dc-meta"></p>
             <div id="logic-dc-gaps" class="hint"></div>
@@ -389,7 +389,8 @@
         </div>
         <div class="glass panel wide">
           <h2>Last results</h2>
-          <table id="results-table"><thead><tr><th>DUT</th><th>Test</th><th>Param</th><th>Mode</th><th>Min</th><th>Max</th><th>Typ</th><th>Value</th><th>Result</th><th>Summary</th></tr></thead><tbody></tbody></table>
+          <table id="results-table"><thead><tr><th>DUT</th><th>Test</th><th>Param</th><th>Mode</th><th>Expected</th><th>Min</th><th>Max</th><th>Typ</th><th>Value</th><th>Result</th><th>Summary</th></tr></thead><tbody></tbody></table>
+          <div id="results-paths" class="results-paths"></div>
           <div class="row" style="margin-top:8px; flex-wrap:wrap; gap:6px">
             <button type="button" id="btn-export-datalog" class="btn accent">Export STS datalog</button>
             <button type="button" id="btn-fill-excel" class="btn">Fill Excel numbers</button>
@@ -493,6 +494,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=20260918logicdc17"></script>
+  <script src="app.js?v=20261202panel01"></script>
 </body>
 </html>

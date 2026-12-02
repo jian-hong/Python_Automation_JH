@@ -372,6 +372,24 @@ def is_sequential(model: Any) -> bool:
     return False
 
 
+def is_hold_process(model: Any) -> bool:
+    """Process-only HOLD stub (not SIM). Generic gaps token -- not a part-name if."""
+    raw = _raw_blob(model)
+    hold = raw.get("hold")
+    if hold is True:
+        return True
+    token = str(hold or "").strip().upper().replace("-", "_").replace(" ", "_")
+    if token in ("TRUE", "YES", "1", "HOLD"):
+        return True
+    gaps = getattr(model, "gaps", None)
+    if not isinstance(gaps, list):
+        gaps = raw.get("gaps") if isinstance(raw.get("gaps"), list) else []
+    blob = " ".join(str(x) for x in gaps).upper()
+    if "HOLD" in blob and any(tok in blob for tok in ("PROCESS-ONLY", "PROCESS ONLY", "STUB")):
+        return True
+    return False
+
+
 def is_parked(model: Any) -> bool:
     """JH-dropped SKU. Stay UNCONFIRMED; Path B gate ids stay off. Not a CONFIRM."""
     raw = _raw_blob(model)
@@ -1904,6 +1922,13 @@ def model_to_ui(model: ProductModel) -> dict[str, Any]:
         "runner": str((model.recipe or {}).get("runner") or ""),
         "card_fields": card_fields_for_panel(model.raw if isinstance(model.raw, dict) else {}, model),
         "oop_schema": CARD_FIELDS_SCHEMA_PATH.name,
+        "instrument_map": instrument_channel_rows(model),
+        "vector_guide": panel_vector_guide(model),
+        "limit_sources": panel_limit_sources(model),
+        "settle_steps": panel_settle_steps(model),
+        "resolved_paths": resolve_data_paths(model),
+        "is_parked": is_parked(model),
+        "is_hold": is_hold_process(model),
     }
 
 
@@ -2118,6 +2143,368 @@ def format_pin_wiring_labels(model: ProductModel) -> list[str]:
     else:
         lines.append("wire_map empty -- labels from pins + pin_drive; do not invent nets")
     return lines
+
+
+def _pin_by_role(model: ProductModel, role: str) -> Any:
+    want = str(role or "").strip().lower()
+    for p in model.pins:
+        if str(p.role or "").strip().lower() == want:
+            return p
+    return None
+
+
+def _row_inst(
+    instrument: str,
+    channel: str,
+    pin: str,
+    number: Any,
+    role: str,
+    source: str,
+    note: str = "",
+) -> dict[str, Any]:
+    return {
+        "instrument": instrument,
+        "channel": channel,
+        "pin": pin,
+        "number": number if number not in (None, "") else "?",
+        "role": role,
+        "source": source,
+        "note": note,
+    }
+
+
+def instrument_channel_rows(model: ProductModel) -> list[dict[str, Any]]:
+    """PSU/MSO/DMM/AWG -> pin. Never invent nets. Missing channels stay UNSURE."""
+    rows: list[dict[str, Any]] = []
+    wm = model.wire_map if isinstance(model.wire_map, dict) else {}
+    psu = wm.get("psu") if isinstance(wm.get("psu"), dict) else {}
+    awg = wm.get("awg") if isinstance(wm.get("awg"), dict) else {}
+    gnd = wm.get("gnd")
+    has_map = bool(psu or awg or gnd)
+    if has_map:
+        for ch, spec in psu.items():
+            pin = ""
+            num: Any = "?"
+            role = ""
+            use = ""
+            if isinstance(spec, dict):
+                pin = str(spec.get("pin") or "")
+                num = spec.get("number")
+                role = str(spec.get("role") or "")
+                use = str(spec.get("use") or "")
+            note = "Y-load when VOH/VOL ticked; VOL recable source=VCC" if use == "load" else ""
+            rows.append(_row_inst("PSU", str(ch), pin, num, role, "wire_map", note))
+        for ch, spec in awg.items():
+            pin = str(spec.get("pin") or "") if isinstance(spec, dict) else str(spec or "")
+            num = spec.get("number") if isinstance(spec, dict) else "?"
+            role = str(spec.get("role") or "input") if isinstance(spec, dict) else "input"
+            rows.append(_row_inst("AWG", str(ch), pin, num, role, "wire_map", ""))
+        if gnd:
+            pin = str(gnd.get("pin") or "GND") if isinstance(gnd, dict) else str(gnd)
+            num = gnd.get("number") if isinstance(gnd, dict) else "?"
+            rows.append(_row_inst("GND", "--", pin, num, "gnd", "wire_map", ""))
+        tests = wm.get("tests") if isinstance(wm.get("tests"), dict) else {}
+        seen_scope: set[str] = set()
+        for _tid, block in tests.items():
+            if not isinstance(block, dict):
+                continue
+            scope = block.get("scope") if isinstance(block.get("scope"), dict) else {}
+            for ch, spec in scope.items():
+                key = str(ch)
+                if key in seen_scope:
+                    continue
+                seen_scope.add(key)
+                pin = str(spec.get("pin") or "") if isinstance(spec, dict) else str(spec or "")
+                num = spec.get("number") if isinstance(spec, dict) else "?"
+                rows.append(_row_inst("MSO", str(ch), pin, num, "output", "wire_map", "scope on Y/debug"))
+    else:
+        vcc = _pin_by_role(model, "vcc")
+        if vcc is not None:
+            rows.append(
+                _row_inst(
+                    "PSU",
+                    "CH1",
+                    vcc.name,
+                    vcc.number,
+                    "vcc",
+                    "role:vcc",
+                    "Path B PSU CH1=VCC always",
+                )
+            )
+        gnd_pin = _pin_by_role(model, "gnd")
+        if gnd_pin is not None:
+            rows.append(_row_inst("GND", "--", gnd_pin.name, gnd_pin.number, "gnd", "role:gnd", ""))
+        for name, dm in (model.pin_drive or {}).items():
+            src = str(getattr(dm, "src", "") or "").strip().upper() or "UNSURE"
+            ch = getattr(dm, "ch", None)
+            pin_obj = next((p for p in model.pins if p.name == name), None)
+            num = pin_obj.number if pin_obj is not None else "?"
+            role = pin_obj.role if pin_obj is not None else "input"
+            inst = "AWG" if src == "AWG" else ("PSU" if src.startswith("PSU") else src)
+            rows.append(
+                _row_inst(
+                    inst,
+                    f"CH{ch}" if ch is not None else "UNSURE",
+                    name,
+                    num,
+                    str(role or "input"),
+                    "pin_drive",
+                    "channel UNSURE" if ch is None else "",
+                )
+            )
+        y = next((p for p in model.pins if str(p.role or "").lower() == "output"), None)
+        if y is not None:
+            if not is_open_drain(model):
+                rows.append(
+                    _row_inst(
+                        "PSU",
+                        "CH2",
+                        y.name,
+                        y.number,
+                        "output",
+                        "recipe",
+                        "Y-load when VOH/VOL ticked. VOH sink 0V; VOL recable source=VCC",
+                    )
+                )
+            else:
+                rows.append(
+                    _row_inst(
+                        "PSU",
+                        "CH2",
+                        y.name,
+                        y.number,
+                        "output",
+                        "recipe",
+                        "Open-drain: VOH N_A. VOL load only (source=VCC recable)",
+                    )
+                )
+            rows.append(
+                _row_inst(
+                    "MSO",
+                    "UNSURE",
+                    y.name,
+                    y.number,
+                    "output",
+                    "UNSURE",
+                    "MSO channel unsigned unless wire_map -- do not invent CH",
+                )
+            )
+    rows.append(
+        _row_inst(
+            "DMM",
+            "--",
+            "VCC or Y",
+            "?",
+            "measure",
+            "recipe",
+            "ICC/delta_icc on VCC; VOH/VOL/threshold on Y; II on input; IOZ series Y",
+        )
+    )
+    if dual_channel_continue(model):
+        chans = recipe_channels(model) or ["CHA", "CHB"]
+        rows.append(
+            _row_inst(
+                "Continue",
+                " then ".join(str(c) for c in chans),
+                "per channel",
+                "?",
+                "dual",
+                "recipe.dual_channel_continue",
+                "CHA then CHB -- do not skip rewire",
+            )
+        )
+    if is_sequential(model):
+        rows.append(
+            _row_inst(
+                "SKIP",
+                "--",
+                "--",
+                "?",
+                "sequential",
+                "recipe",
+                "RS164-class sequential: gate 2^n / ICC / delta_icc stay off",
+            )
+        )
+    return rows
+
+
+def _fmt_vec(vec: dict[str, Any]) -> str:
+    bits = [f"{k}={vec[k]}" for k in vec if k]
+    return " ".join(bits) if bits else "--"
+
+
+def panel_vector_guide(model: ProductModel) -> dict[str, Any]:
+    """2^n isolation corners + VOH all-high / VOL all-low / IOZ OE. No invented rows."""
+    seq = is_sequential(model)
+    n_in = 0 if seq else len(list(model.logic_inputs or []))
+    if model.has_oe() and not seq:
+        # OE is an ICC pin on 3-state parts (already in icc_pins)
+        pass
+    plan = sim_icc_plan(model)
+    voh_vecs = [] if seq or is_open_drain(model) else vectors_for_output(model, "H")
+    vol_vecs = [] if seq else vectors_for_output(model, "L")
+    inputs = list(model.logic_inputs or [])
+
+    def _is_all(vec: dict[str, Any], level: str) -> bool:
+        if not inputs:
+            return False
+        return all(str(vec.get(p) or "").upper()[:1] == level for p in inputs)
+
+    voh_pick = voh_vecs[0] if voh_vecs else {}
+    vol_pick = vol_vecs[0] if vol_vecs else {}
+    all_high = next((v for v in voh_vecs if _is_all(v, "H")), voh_pick)
+    all_low = next((v for v in vol_vecs if _is_all(v, "L")), vol_pick)
+    ioz: dict[str, Any] = {"enabled": False, "oe": "none", "state": "IOZ OFF (no OE)"}
+    if model.has_oe():
+        inactive = model.oe_inactive_level()
+        ioz = {
+            "enabled": True,
+            "oe": model.oe_pin,
+            "active": model.oe_mode,
+            "inactive": inactive,
+            "state": f"OE {model.oe_pin}={inactive} (inactive only; never active)",
+        }
+    iso_rows: list[dict[str, Any]] = []
+    for pin in inputs:
+        for pat in isolation_for_run(model, pin):
+            hold = dict(pat.fix)
+            iso_rows.append(
+                {
+                    "isolates": pin,
+                    "sweep": pat.sweep_pin,
+                    "hold": hold,
+                    "hold_txt": " ".join(f"{k}={v}" for k, v in hold.items()) or "--",
+                    "y_expect": pat.y_expect,
+                    "status": pat.status or "",
+                    "for": "VIH/VIL" if not model.schmitt else "VT+/VT-",
+                }
+            )
+    return {
+        "sequential": seq,
+        "n_inputs": n_in,
+        "icc_n": 0 if seq else int(plan.get("n") or 0),
+        "icc_note": "not combinational 2^n" if seq else f"ICC 2^n = {plan.get('n') or 0}",
+        "isolation": iso_rows,
+        "voh_n_a": bool(is_open_drain(model)),
+        "voh_vector": _fmt_vec(all_high) if all_high else "",
+        "voh_all_high": bool(all_high) and _is_all(all_high, "H"),
+        "vol_vector": _fmt_vec(all_low) if all_low else "",
+        "vol_all_low": bool(all_low) and _is_all(all_low, "L"),
+        "ioz": ioz,
+        "open_drain": bool(is_open_drain(model)),
+    }
+
+
+def _limit_status(blob: Any) -> str:
+    if isinstance(blob, dict):
+        st = str(blob.get("status") or "").strip()
+        if st:
+            return st
+        if blob.get("Full") not in (None, "") or blob.get("loads"):
+            return "PRESENT"
+    if blob not in (None, "", {}, []):
+        return "PRESENT"
+    return "UNCONFIRMED"
+
+
+def panel_limit_sources(model: ProductModel) -> list[dict[str, Any]]:
+    """Card dc_limits status for the panel. Do not invent numbers."""
+    dc = model.dc_limits if isinstance(model.dc_limits, dict) else {}
+    grid = model.vcc_grid if isinstance(model.vcc_grid, dict) else {}
+    rows = [
+        {
+            "id": "vcc_grid",
+            "label": "VIH/VIL (vcc_plan)",
+            "status": str(grid.get("status") or "UNCONFIRMED"),
+            "source": "card-signed" if is_datasheet_signed(grid.get("status")) else str(grid.get("status") or "UNCONFIRMED"),
+        }
+    ]
+    mapping = (
+        ("VOH", "VOH loads", "voh"),
+        ("VOL", "VOL loads", "vol"),
+        ("ICC_uA", "ICC", "icc"),
+        ("II_uA", "II", "ii"),
+        ("delta_icc_uA", "DeltaICC", "delta_icc"),
+        ("ICCT_uA", "ICCT", "delta_icc"),
+        ("IOZ_uA", "IOZ", "ioz"),
+    )
+    for key, label, _tid in mapping:
+        blob = dc.get(key) if key in dc else dc.get(key.lower())
+        st = _limit_status(blob)
+        if key == "VOH" and is_open_drain(model):
+            st = "N_A"
+        if key == "IOZ_uA" and not model.has_oe():
+            st = "OFF"
+        src = "card-signed" if is_datasheet_signed(st) else st
+        if str(st).upper() in ("UNSURE", "HOLD", "UNCONFIRMED", "ABSENT"):
+            src = str(st).upper()
+        note = ""
+        if isinstance(blob, dict):
+            note = str(blob.get("note") or "")
+        rows.append({"id": key, "label": label, "status": st, "source": src, "note": note})
+    return rows
+
+
+def spec_limit_source(model: ProductModel, spec: dict[str, Any]) -> str:
+    """Map a limits-yaml spec id onto card dc_limits status. Empty stays unspec."""
+    sid = str(spec.get("id") or "").upper()
+    test = str(spec.get("test") or "").strip().lower()
+    dc = model.dc_limits if isinstance(model.dc_limits, dict) else {}
+    grid = model.vcc_grid if isinstance(model.vcc_grid, dict) else {}
+    if is_open_drain(model) and (sid.startswith("VOH") or test in ("voh", "voh_load")):
+        return "N_A"
+    if (sid.startswith("IOZ") or test == "ioz") and not model.has_oe():
+        return "OFF"
+    pairs = (
+        (("VOH",), ("voh", "voh_load"), "VOH"),
+        (("VOL",), ("vol", "vol_load"), "VOL"),
+        (("ICC",), ("icc", "supply_current"), "ICC_uA"),
+        (("II", "IIN"), ("ii", "input_leakage"), "II_uA"),
+        (("DELTA", "ICCT"), ("delta_icc",), "delta_icc_uA"),
+        (("IOZ",), ("ioz",), "IOZ_uA"),
+        (("VIH", "VIL", "VT"), ("input_threshold", "vth", "vih", "vil"), None),
+    )
+    for prefixes, tests, key in pairs:
+        if any(sid.startswith(p) for p in prefixes) or test in tests:
+            if key is None:
+                st = str(grid.get("status") or "UNCONFIRMED")
+            else:
+                st = _limit_status(dc.get(key))
+            if is_datasheet_signed(st):
+                return "card-signed"
+            return str(st or "UNCONFIRMED")
+    if spec.get("source"):
+        return str(spec.get("source"))
+    return "limits.yaml" if spec.get("min") is not None or spec.get("max") is not None else "UNCONFIRMED"
+
+
+def panel_settle_steps(model: ProductModel) -> list[str]:
+    """Visible wait steps. Null stable_eps_A stays NON_TIGHT -- do not invent uA."""
+    rec = model.recipe if isinstance(model.recipe, dict) else {}
+    settle = rec.get("settle_s")
+    n = rec.get("stable_n")
+    eps_v = rec.get("stable_eps_V")
+    timeout = rec.get("settle_timeout_s")
+    steps = [
+        f"PSU VCC on, then wait settle_s={settle if settle is not None else 'recipe'} before measure",
+        f"Voltage (VIH/VIL/VOH/VOL): stable_n={n} inside stable_eps_V={eps_v}; timeout {timeout}s hard-FAIL",
+    ]
+    if _stable_eps_a_null(model):
+        steps.append(
+            "Current (ICC / DeltaICC / II / IOZ): stable_eps_A null = NON_TIGHT "
+            "(wait settle_s once; not greenable as tight-settle). Do not invent a uA epsilon."
+        )
+    else:
+        steps.append(
+            f"Current: tight settle stable_n={n} inside stable_eps_A={rec.get('stable_eps_A')} A; "
+            f"timeout {timeout}s hard-FAIL (no last-reading PASS)"
+        )
+    steps.append("Human Continue after wire_map verify. No remote instrument control.")
+    if dual_channel_continue(model):
+        steps.append("Dual 2Gxx: CHA then CHB Continue -- recable Channel B; do not skip rewire.")
+    if is_open_drain(model):
+        steps.append("Open-drain: skip VOH (N_A forever). VOL recable PSU CH2 source=VCC.")
+    return steps
 
 
 def format_wire_lines(model: ProductModel, test_id: str) -> list[str]:

@@ -1721,6 +1721,41 @@ def _panel_ok() -> list[str]:
         errors.append("Customise Parameters must not introduce xyflow")
     if "freq-label" not in html:
         errors.append("PSU_MSO must be able to hide Freq/Amp labels")
+    if "logic-dc-instrument-map" not in js or "instrument_map" not in js:
+        errors.append("Pin/wiring panel must show instrument channel map (PSU/MSO/DMM/AWG)")
+    if "logic-dc-settle-steps" not in js:
+        errors.append("Pin/wiring panel must show settle/wait steps")
+    if "all-high" not in js or "all-low" not in js:
+        errors.append("Truth/isolation view must name VOH all-high and VOL all-low")
+    if "card-signed" not in js:
+        errors.append("Customise Parameters must show card-signed vs UNSURE/HOLD limit source")
+    if "data-vih-formula" not in js or "VIH_min" not in collect:
+        errors.append("vcc_plan collect must keep card-signed VIH_min formula (not stamp empty VIH_min_V)")
+    if "results-paths" not in html and "results-paths" not in js:
+        errors.append("Results view must show Version Excel / CSV / report.json / STS PDF paths")
+    if "expected vs measured" not in js.lower() and "Expected" not in js:
+        errors.append("Results view must show expected vs measured PASS/FAIL")
+    try:
+        m08 = load_product_model("rs1g08")
+        if m08 is None:
+            errors.append("panel instrument map needs rs1g08 product_model")
+        else:
+            from ate.tests.logic.product_model import instrument_channel_rows, panel_vector_guide
+
+            imap = instrument_channel_rows(m08)
+            if not any(
+                str(r.get("instrument")) == "PSU" and "CH1" in str(r.get("channel"))
+                for r in imap
+            ):
+                errors.append("instrument_channel_rows must list PSU CH1 from VCC role / wire_map")
+            vg = panel_vector_guide(m08)
+            if not vg.get("voh_all_high") and not vg.get("voh_vector"):
+                errors.append("panel_vector_guide must expose VOH vector for AND all-high")
+            if vg.get("ioz", {}).get("enabled"):
+                errors.append("rs1g08 has no OE -- IOZ must stay OFF on the panel guide")
+    except Exception as exc:
+        errors.append(f"panel instrument/vector helpers failed: {exc!r}")
+
     db = Path(__file__).resolve().parents[1] / "core" / "database.py"
     db_txt = db.read_text(encoding="utf-8")
     if '"vcc_grid"' not in db_txt or '"sample_size"' not in db_txt:
